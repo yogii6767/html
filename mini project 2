@@ -1,0 +1,44 @@
+import re
+
+def tokenize_line(line):
+    token_spec = [
+        ('PRINT',   r'print'),
+        ('LPAREN',  r'\('),
+        ('STRING',  r'"[^"]*"'),
+        ('RPAREN',  r'\)'),
+        ('SKIP',    r'[ \t]+'),
+        ('MISMATCH',r'.'),
+    ]
+    tok_regex = '|'.join('(?P<%s>%s)' % pair for pair in token_spec)
+    tokens = []
+    for mo in re.finditer(tok_regex, line):
+        kind = mo.lastgroup
+        value = mo.group()
+        if kind == 'SKIP':
+            continue
+        elif kind == 'MISMATCH':
+            raise SyntaxError(f"Unexpected token: {value}")
+        else:
+            tokens.append((kind, value))
+    return tokens
+
+def parse_line(tokens):
+    if len(tokens) != 4:
+        raise SyntaxError("Incomplete or extra tokens in print statement")
+    
+    expected = ['PRINT', 'LPAREN', 'STRING', 'RPAREN']
+    for i in range(4):
+        if tokens[i][0] != expected[i]:
+            raise SyntaxError(f"Expected {expected[i]}, but found '{tokens[i][1]}'")
+
+def syntax_checker():
+    line = input("Enter your syntax: ")
+    try:
+        tokens = tokenize_line(line)
+        parse_line(tokens)
+        print("✅ Syntax is correct.")
+    except SyntaxError as e:
+        print(f"❌ Syntax Error: {e}")
+
+# Run the checker
+syntax_checker()

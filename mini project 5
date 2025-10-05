@@ -1,0 +1,241 @@
+import sqlite3
+from datetime import datetime
+
+# Try to import getpass, fallback to input if not supported
+try:
+    import getpass
+    def secure_input(prompt):
+        try:
+            return getpass.getpass(prompt)
+        except Exception:
+            return input(prompt)
+except ImportError:
+    def secure_input(prompt):
+        return input(prompt)
+
+# Connect to SQLite
+conn = sqlite3.connect('library.db')
+cursor = conn.cursor()
+
+# -------------------------
+# Database Setup
+# -------------------------
+def setup_database():
+    cursor.execute('''CREATE TABLE IF NOT EXISTS users (
+        user_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        username TEXT UNIQUE NOT NULL,
+        password TEXT NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('admin', 'student'))
+    )''')
+
+    cursor.execute('''CREATE TABLE IF NOT EXISTS books (
+        book_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT NOT NULL,
+        author TEXT NOT NULL,
+        total_copies INTEGER NOT NULL,
+        available_copies INTEGER NOT NULL
+    )''')
+
+    cursor.execute('''CREATE TABLE IF NOT EXISTS issued_books (
+        issue_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER,
+        book_id INTEGER,
+        issue_date TEXT,
+        return_date TEXT,
+        status TEXT CHECK (status IN ('issued', 'returned')) NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(user_id),
+        FOREIGN KEY (book_id) REFERENCES books(book_id)
+    )''')
+    conn.commit()
+
+# -------------------------
+# User Authentication
+# -------------------------
+def register():
+    print("\n--- Register ---")
+    username = input("Enter username: ")
+    password = secure_input("Enter password: ")
+    role = input("Enter role (admin/student): ").lower()
+
+    if role not in ['admin', 'student']:
+        print("Invalid role!")
+        return
+
+    try:
+        cursor.execute("INSERT INTO users (username, password, role) VALUES (?, ?, ?)", 
+                       (username, password, role))
+        conn.commit()
+        print("User registered successfully!")
+    except sqlite3.IntegrityError:
+        print("Username already exists.")
+
+def login():
+    print("\n--- Login ---")
+    username = input("Username: ")
+    password = secure_input("Password: ")
+
+    cursor.execute("SELECT * FROM users WHERE username = ? AND password = ?", (username, password))
+    user = cursor.fetchone()
+    if user:
+        print(f"Login successful. Welcome, {username} ({user[3]})!")
+        return {'id': user[0], 'username': user[1], 'role': user[3]}
+    else:
+        print("Login failed.")
+        return None
+
+# -------------------------
+# Book Management (Admin)
+# -------------------------
+def add_book():
+    print("\n--- Add Book ---")
+    title = input("Title: ")
+    author = input("Author: ")
+    total = int(input("Total copies: "))
+    cursor.execute("INSERT INTO books (title, author, total_copies, available_copies) VALUES (?, ?, ?, ?)",
+                   (title, author, total, total))
+    conn.commit()
+    print("Book added successfully!")
+
+def view_books():
+    print("\n--- Available Books ---")
+    cursor.execute("SELECT * FROM books")
+    books = cursor.fetchall()
+    if books:
+        for book in books:
+            print(f"[{book[0]}] {book[1]} by {book[2]} - Available: {book[4]}/{book[3]}")
+    else:
+        print("No books found.")
+
+def delete_book():
+    view_books()
+    book_id = int(input("Enter Book ID to delete: "))
+    cursor.execute("DELETE FROM books WHERE book_id = ?", (book_id,))
+    conn.commit()
+    print("Book deleted.")
+
+# -------------------------
+# Issue and Return (Student/Admin)
+# -------------------------
+def issue_book(user_id):
+    view_books()
+    book_id = int(input("Enter Book ID to issue: "))
+    cursor.execute("SELECT available_copies FROM books WHERE book_id = ?", (book_id,))
+    result = cursor.fetchone()
+    if result and result[0] > 0:
+        issue_date = datetime.now().strftime("%Y-%m-%d")
+        cursor.execute("INSERT INTO issued_books (user_id, book_id, issue_date, status) VALUES (?, ?, ?, 'issued')",
+                       (user_id, book_id, issue_date))
+        cursor.execute("UPDATE books SET available_copies = available_copies - 1 WHERE book_id = ?", (book_id,))
+        conn.commit()
+        print("Book issued successfully.")
+    else:
+        print("Book not available.")
+
+def return_book(user_id):
+    print("\n--- Your Issued Books ---")
+    cursor.execute('''
+        SELECT ib.issue_id, b.title, ib.issue_date
+        FROM issued_books ib
+        JOIN books b ON ib.book_id = b.book_id
+        WHERE ib.user_id = ? AND ib.status = 'issued'
+    ''', (user_id,))
+    issued = cursor.fetchall()
+
+    if not issued:
+        print("No issued books.")
+        return
+
+    for row in issued:
+        print(f"[{row[0]}] {row[1]} - Issued on {row[2]}")
+
+    issue_id = int(input("Enter Issue ID to return: "))
+    return_date = datetime.now().strftime("%Y-%m-%d")
+
+    # Update issued_books
+    cursor.execute("UPDATE issued_books SET return_date = ?, status = 'returned' WHERE issue_id = ?",
+                   (return_date, issue_id))
+
+    # Get book_id to update availability
+    cursor.execute("SELECT book_id FROM issued_books WHERE issue_id = ?", (issue_id,))
+    book_id = cursor.fetchone()[0]
+
+    cursor.execute("UPDATE books SET available_copies = available_copies + 1 WHERE book_id = ?", (book_id,))
+    conn.commit()
+    print("Book returned successfully.")
+
+def my_books(user_id):
+    print("\n--- My Book History ---")
+    cursor.execute('''
+        SELECT b.title, ib.issue_date, ib.return_date, ib.status
+        FROM issued_books ib
+        JOIN books b ON ib.book_id = b.book_id
+        WHERE ib.user_id = ?
+    ''', (user_id,))
+    records = cursor.fetchall()
+    for row in records:
+        print(f"{row[0]} | Issued: {row[1]} | Returned: {row[2] or 'Not yet'} | Status: {row[3]}")
+
+# -------------------------
+# Main Application Logic
+# -------------------------
+def main():
+    setup_database()
+    print("=== Library Management System ===")
+
+    while True:
+        print("\n1. Register\n2. Login\n3. Exit")
+        choice = input("Choose an option: ")
+
+        if choice == '1':
+            register()
+        elif choice == '2':
+            user = login()
+            if user:
+                if user['role'] == 'admin':
+                    while True:
+                        print("\n--- Admin Menu ---")
+                        print("1. Add Book\n2. View Books\n3. Delete Book\n4. Issue Book\n5. Return Book\n6. Logout")
+                        admin_choice = input("Choose: ")
+                        if admin_choice == '1':
+                            add_book()
+                        elif admin_choice == '2':
+                            view_books()
+                        elif admin_choice == '3':
+                            delete_book()
+                        elif admin_choice == '4':
+                            issue_book(user['id'])
+                        elif admin_choice == '5':
+                            return_book(user['id'])
+                        elif admin_choice == '6':
+                            break
+                        else:
+                            print("Invalid choice.")
+                elif user['role'] == 'student':
+                    while True:
+                        print("\n--- Student Menu ---")
+                        print("1. View Books\n2. Issue Book\n3. Return Book\n4. My Books\n5. Logout")
+                        student_choice = input("Choose: ")
+                        if student_choice == '1':
+                            view_books()
+                        elif student_choice == '2':
+                            issue_book(user['id'])
+                        elif student_choice == '3':
+                            return_book(user['id'])
+                        elif student_choice == '4':
+                            my_books(user['id'])
+                        elif student_choice == '5':
+                            break
+                        else:
+                            print("Invalid choice.")
+        elif choice == '3':
+            print("Exiting...")
+            break
+        else:
+            print("Invalid option.")
+
+    conn.close()
+
+if __name__ == "__main__":
+    main()
+
+
